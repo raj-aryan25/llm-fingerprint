@@ -1,0 +1,8 @@
+# Flat baseline: one softmax over all leaves; decision 1 by summing leaf probabilities.
+base: name_that_llm.yaml
+model:
+  head: flat
+train:
+  batch_size: 16
+  grad_accum: 1
+output: runs/name-that-llm-flat

@@ -1,0 +1,21 @@
+# Offline inference inside a Kaggle notebook (no internet, read-only inputs).
+# Attach three kinds of datasets to the notebook and fix the paths below to match their names:
+#   1. this repository                      -> kaggle/predict.py puts its src/ on the import path
+#   2. the artifacts directory of a run     -> paths.artifacts
+#   3. every backbone the pathway loads     -> model_map (hub name -> directory holding config.json)
+# The model-specific settings must be the ones the run was trained with, so inherit from that config.
+base: default.yaml
+
+paths:
+  test: /kaggle/input/name-that-llm/test.csv
+  artifacts: /kaggle/input/ntl-artifacts/default     # read-only is fine
+  cache: /kaggle/working/ntl_cache                    # feature cache must be writable
+
+model_map:
+  Qwen/Qwen3-0.6B: /kaggle/input/qwen3-0-6b
+  Qwen/Qwen3-8B: /kaggle/input/qwen3-8b
+  answerdotai/ModernBERT-base: /kaggle/input/modernbert-base
+  jhu-clsp/ettin-encoder-32m: /kaggle/input/ettin-encoder-32m
+
+features:
+  stylometry: {n_jobs: 4}

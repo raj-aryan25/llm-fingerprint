@@ -1,0 +1,46 @@
+# The System One model: per-option reader on a small encoder, two-step decision provider -> model.
+# Paths are relative to this project's root. The other configs inherit from this one and change the head.
+task: tasks/name_that_llm.yaml
+
+data:
+  train: ../name-that-llm/data/train.csv      # the Kaggle "Name That LLM" train.csv
+  val: null                                    # optional separate labelled file; otherwise split off train
+  columns: {state: text, step2: model, step1: null, group: prompt_id}
+  val_fraction: 0.2                            # held out by group (whole prompts)
+  calib_fraction: 0.5                          # share of the held-out rows used to fit temperatures
+
+model:
+  backbone: jhu-clsp/ettin-encoder-17m         # 17M parameters; ettin-encoder-32m is the next size up
+  head: reader                                 # reader | fixed | flat
+  reader:
+    mode: pairwise                             # pairwise: one pass per option | joint: one pass, [MASK] per option
+    none_option: true                          # decision 2 may answer "none of these"
+    skip_single_child: true                    # no decision 2 for parents with a single option
+    wrong_parent_rate: 0.25                    # pairwise: how often a wrong parent's decision 2 is also trained
+    wrong_parent_sampling: model               # model: follow the model's own decision-1 confusions | uniform
+    shuffle_options: true                      # joint: reorder options while training
+    scorer_hidden: 256
+    max_rows: 128                              # pairwise: sequences per encoder call at inference
+  max_state_tokens: 384
+  dropout: 0.1
+
+train:
+  epochs: 3
+  lr: 3.0e-5
+  head_lr: 3.0e-4
+  batch_size: 8                                # states; in pairwise mode each becomes 10-15 sequences
+  grad_accum: 2
+  weight_decay: 0.01
+  warmup: 0.06
+  none_weight: 0.5
+  label_smoothing: 0.0
+  seed: 0
+  device: auto
+
+decide:
+  chain: exact                                 # exact | greedy | beam
+  beam: 3
+  abstain_leaf: null                           # below this confidence, answer with the parent only ...
+  abstain_parent: null                         # ... provided the parent itself is at least this likely
+
+output: runs/name-that-llm-reader

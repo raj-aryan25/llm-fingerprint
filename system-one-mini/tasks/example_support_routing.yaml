@@ -1,0 +1,21 @@
+# Template for your own two-step decision. No data ships with it.
+# Decision 2's options depend on decision 1's answer; the same option name may appear under several
+# parents (here "billing" and "technical" both have an "other" queue).
+name: support-routing
+step1:
+  name: department
+  question: "Which department should handle this message?"
+step2:
+  name: queue
+  question: "Which queue inside that department should take it?"
+  none: "none of these"
+tree:
+  billing: [refund, invoice, other]
+  technical: [outage, bug, how-to, other]
+  sales: [new-customer, upgrade]
+  spam: [spam]
+descriptions:
+  billing: "payments, charges and invoices"
+  technical: "the product is broken or the customer cannot work out how to use it"
+  outage: "the service is down or unreachable for the customer"
+  how-to: "the product works; the customer needs instructions"

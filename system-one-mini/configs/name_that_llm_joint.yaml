@@ -1,0 +1,8 @@
+# Option reader, joint mode: every option read from its own [MASK] in a single pass.
+base: name_that_llm.yaml
+model:
+  reader: {mode: joint}
+train:
+  batch_size: 16
+  grad_accum: 1
+output: runs/name-that-llm-reader-joint

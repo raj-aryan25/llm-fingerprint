@@ -1,0 +1,6 @@
+data/
+artifacts/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+submission.parquet

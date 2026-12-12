@@ -1,0 +1,8 @@
+# Fixed-head hierarchy: Linear(d, K1) for decision 1, Linear(d + emb(parent), L) masked to the parent for decision 2.
+base: name_that_llm.yaml
+model:
+  head: fixed
+train:
+  batch_size: 16
+  grad_accum: 1
+output: runs/name-that-llm-fixed

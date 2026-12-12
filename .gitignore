@@ -1,0 +1,28 @@
+# environments
+.venv/
+venv/
+
+# data and trained outputs (competition data needs a Kaggle login; never commit it)
+name-that-llm/data/
+name-that-llm/artifacts/
+system-one-mini/runs/
+system-one-mini/data/
+*.parquet
+submission*.parquet
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# secrets
+.env
+.claude/settings.local.json

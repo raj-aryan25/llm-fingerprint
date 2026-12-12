@@ -1,0 +1,80 @@
+# Wiring check on a slice of the real train.csv with tiny models. It exercises every member type and
+# all pathways end to end; the scores it prints say nothing about the real recipe.
+#   ntl run --config configs/smoke.yaml
+base: default.yaml
+
+paths:
+  test: null                     # train-only run; point this at a test file to also write a submission
+  pool: []
+  artifacts: artifacts/quickcheck
+
+debug:
+  max_prompts: 30
+
+cv:
+  n_splits: 3
+
+features:
+  stylometry: {n_jobs: 1}
+  lm:
+    model: EleutherAI/pythia-14m        # a real but tiny LM, so the LM-feature path is cheap on CPU
+    layers: [0.17, 0.5, 1.0]
+    max_length: 256
+    batch_size: 16
+
+members:
+  tfidf_lr:
+    views:
+      - {name: char, analyzer: char, ngram_range: [1, 4], max_features: 50000}
+      - {name: word, analyzer: word, ngram_range: [1, 2], max_features: 30000}
+    clf: {kind: lr, C: 10, max_iter: 300}
+  distort_lr:
+    views:
+      - {name: dvma_char, analyzer: char, ngram_range: [1, 5], max_features: 50000, distort: {mode: dvma, top_k: 100}}
+      - {name: edges, analyzer: word, ngram_range: [1, 3], max_features: 20000, edges: 12}
+    clf: {kind: lr, C: 10, max_iter: 300}
+  style_gbm:
+    clf: {kind: gbm, n_estimators: 80, learning_rate: 0.08}
+  lm_probe:
+    clf: {kind: lr, C: 0.05, max_iter: 300}
+  s1_encoder:
+    backbone: jhu-clsp/ettin-encoder-17m
+    max_length: 192
+    epochs: 1
+    lr: 1.0e-4
+    pretrain: null
+  s1_reader:
+    backbone: jhu-clsp/ettin-encoder-17m
+    max_length: 192
+    epochs: 1
+    lr: 1.0e-4
+    pretrain: null
+  s1_pairwise:
+    backbone: jhu-clsp/ettin-encoder-17m
+    max_length: 128
+    epochs: 1
+    lr: 1.0e-4
+    pretrain: null
+  llm_lora:
+    backbone: EleutherAI/pythia-70m
+    keep_layers: 4
+    layers: [1, 2, 3, 4]
+    lora: {r: 8, alpha: 16, dropout: 0.05, target_modules: all-linear}
+    max_length: 192
+    epochs: 1
+    lr: 3.0e-4
+    batch_size: 16
+    grad_accum: 1
+    gradient_checkpointing: false
+    pretrain: null
+  llm_reader:
+    backbone: EleutherAI/pythia-70m
+    keep_layers: 4
+    lora: {r: 8, alpha: 16, dropout: 0.05, target_modules: all-linear}
+    max_length: 192
+    epochs: 1
+    lr: 3.0e-4
+    batch_size: 8
+    grad_accum: 1
+    gradient_checkpointing: false
+    pretrain: null

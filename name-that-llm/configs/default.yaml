@@ -1,0 +1,194 @@
+# Full recipe. Needs a GPU for the neural members; the others run on CPU.
+# Paths are relative to the project root.
+seed: 42
+
+paths:
+  train: data/train.csv          # id, prompt_id, text, model
+  test: data/test.csv            # id, text
+  pool: []                       # extra labelled passages, e.g. [data/open_pool.parquet]
+  taxonomy: configs/taxonomy.yaml
+  artifacts: artifacts/default
+  cache: null                    # feature cache; defaults to <artifacts>/features
+
+model_map: {}                    # hub name -> local directory, for offline runs (see configs/kaggle.yaml)
+
+debug:
+  max_prompts: null              # keep only this many prompts of train.csv (quick wiring runs)
+
+cv:
+  n_splits: 5                    # StratifiedGroupKFold on prompt_id
+  seed: 42
+
+pool:                            # how external passages enter the training side of every fold
+  weight: 0.85                   # per-row weight relative to an official train row
+  max_per_label: 8000
+  min_words: 25
+  max_words: 400
+  query: null                    # pandas query, e.g. "model != 'kimi-k3' or gen_reasoning == 'high'"
+
+features:
+  stylometry:
+    n_jobs: 4
+  lm:                            # frozen reference LM: surprisal statistics + multi-depth hidden states
+    model: Qwen/Qwen3-0.6B
+    layers: [0.08, 0.17, 0.25, 0.5, 0.75, 1.0]
+    max_length: 384
+    batch_size: 16
+
+members:
+  # ---- classical members: shared by every pathway, trained once ---------------------
+  tfidf_lr:
+    type: ngram_linear
+    tier: fast
+    views:
+      - {name: char, analyzer: char, ngram_range: [1, 5], max_features: 300000}
+      - {name: word, analyzer: word, ngram_range: [1, 2], max_features: 200000}
+    clf: {kind: lr, C: 10}        # use {kind: sgd} once the pool is large
+
+  distort_lr:                    # topic-masked views: structure and function words only
+    type: ngram_linear
+    tier: fast
+    views:
+      - {name: dvma_char, analyzer: char, ngram_range: [1, 6], max_features: 300000, distort: {mode: dvma, top_k: 300}}
+      - {name: suffix_word, analyzer: word, ngram_range: [1, 3], max_features: 200000, distort: {mode: suffix, top_k: 300}}
+      - {name: edges, analyzer: word, ngram_range: [1, 3], max_features: 50000, edges: 12}
+    clf: {kind: lr, C: 10}
+
+  style_gbm:
+    type: dense
+    tier: fast
+    features: [stylometry, surprisal]
+    clf: {kind: gbm, n_estimators: 600, learning_rate: 0.03, num_leaves: 15}
+
+  lm_probe:                      # linear probe on early/middle hidden states of the reference LM
+    type: dense
+    tier: fast
+    features: [lm_emb]
+    clf: {kind: lr, C: 0.05, max_iter: 2000}
+
+  # ---- pathway "fixed": pooled features -> fixed provider/model head ------------------
+  s1_encoder:                    # System One, fixed head: one fast forward pass
+    type: neural
+    head: fixed
+    tier: fast
+    backbone: answerdotai/ModernBERT-base
+    layers: [0.25, 0.5, 0.75, 1.0]
+    pooling: mean
+    style_features: [stylometry]  # set to null for a like-for-like comparison with s1_reader
+    none_option: false           # true adds the step-2 "none of these" output to the fixed head too
+    max_length: 384
+    epochs: 4
+    lr: 3.0e-5
+    batch_size: 16
+    label_smoothing: 0.05
+    pretrain: {epochs: 1, lr: 3.0e-5}   # stage 1 on the pool, when one is configured
+
+  llm_lora:                      # LLM, fixed head
+    type: neural
+    head: fixed
+    tier: slow
+    backbone: Qwen/Qwen3-8B
+    keep_layers: 24              # drop the top blocks; style lives in the early and middle ones
+    layers: [4, 8, 12, 16, 20, 24]
+    pooling: mean
+    lora: {r: 16, alpha: 32, dropout: 0.05, target_modules: all-linear}
+    max_length: 384
+    epochs: 3
+    lr: 1.0e-4
+    batch_size: 8
+    grad_accum: 2
+    gradient_checkpointing: true
+    label_smoothing: 0.05
+    pretrain: {epochs: 1, lr: 2.0e-4}
+    predict_folds: null          # e.g. [0, 1] to average fewer fold models at inference
+
+  # ---- pathway "reader": questions and options written into the input (Jev-style) -----
+  s1_reader:                     # System One, option reader, one pass: every option read at its marker
+    type: neural
+    head: reader
+    tier: fast
+    backbone: answerdotai/ModernBERT-base
+    layers: [1.0]                # hidden states read at each option; the last block is the usual choice
+    reader:
+      mode: joint                # joint: one pass per passage | pairwise: one pass per option
+      shuffle_options: true      # reorder options and decision-2 groups while training
+      scorer_hidden: 256
+      # questions: {step1: "...", step2: "... {provider} ..."}   # override the wording
+      # descriptions: {openai: "OpenAI (GPT family)", gpt-5.5: "..."}   # text shown per option
+    none_option: true            # step 2 may answer "none of these" when step 1 was wrong
+    none_weight: 0.5
+    skip_single_child: true      # no step 2 for providers with a single model
+    max_length: 384              # passage budget; the written-out options add about 300 tokens on top
+    epochs: 4
+    lr: 3.0e-5
+    batch_size: 16
+    label_smoothing: 0.05
+    pretrain: {epochs: 1, lr: 3.0e-5}
+
+  s1_pairwise:                   # System One, option reader, cross-encoder style: one pass per option
+    type: neural
+    head: reader
+    tier: fast
+    backbone: jhu-clsp/ettin-encoder-32m   # the review favours a reranker start (cross-encoder/ettin-reranker-32m-v1); untested here
+    layers: [1.0]
+    reader:
+      mode: pairwise
+      wrong_parent_rate: 0.25    # how often a training passage also reads a wrong provider's step 2
+      scorer_hidden: 256
+      max_rows: 96               # sequences per backbone call at inference
+    none_option: true
+    none_weight: 0.5
+    skip_single_child: true
+    max_length: 384
+    epochs: 3
+    lr: 3.0e-5
+    batch_size: 4                # passages; each expands to roughly 10-15 sequences while training
+    grad_accum: 4
+    eval_batch_size: 8
+    label_smoothing: 0.05
+    pretrain: {epochs: 1, lr: 3.0e-5}
+
+  llm_reader:                    # LLM, option reader (decoder readout at each option's end)
+    type: neural
+    head: reader
+    tier: slow
+    backbone: Qwen/Qwen3-8B
+    keep_layers: 24
+    layers: [1.0]
+    reader:
+      mode: joint
+      shuffle_options: true      # a causal model sees only earlier options, so order matters more here
+      scorer_hidden: 512
+    none_option: true
+    none_weight: 0.5
+    skip_single_child: true
+    lora: {r: 16, alpha: 32, dropout: 0.05, target_modules: all-linear}
+    max_length: 384
+    epochs: 3
+    lr: 1.0e-4
+    batch_size: 4                # sequences are about twice as long as the fixed head's
+    grad_accum: 4
+    gradient_checkpointing: true
+    label_smoothing: 0.05
+    pretrain: {epochs: 1, lr: 2.0e-4}
+    predict_folds: null
+
+# Named member sets. `ntl train/stack/predict --pathway <name>` works on one of them; `ntl stack`
+# without --pathway fits every one that has trained members and prints them side by side.
+pathways:
+  fixed:           [tfidf_lr, distort_lr, style_gbm, lm_probe, s1_encoder, llm_lora]
+  reader:          [tfidf_lr, distort_lr, style_gbm, lm_probe, s1_reader, llm_reader]
+  reader_pairwise: [tfidf_lr, distort_lr, style_gbm, lm_probe, s1_pairwise, llm_reader]
+  both:            [tfidf_lr, distort_lr, style_gbm, lm_probe, s1_encoder, s1_reader, llm_lora, llm_reader]
+
+stack:
+  kind: auto                     # geo | lr | auto (pick the better by grouped CV)
+  C: 0.3
+
+cascade:
+  confidence: max_prob           # max_prob | margin | entropy | sibling_margin
+  max_escalation: null           # cap on the share of passages sent to the LLM tier
+  tolerance: 0.003               # accept the cheapest point within this of the best accuracy
+
+postprocess:
+  balance: 0.0                   # 0 = off; see ntl/ensemble/postprocess.py
